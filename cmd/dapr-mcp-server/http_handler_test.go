@@ -151,8 +151,37 @@ func TestBuildHTTPHandlerErrors(t *testing.T) {
 
 func TestBuildInstructionsMentionsGetComponents(t *testing.T) {
 	t.Parallel()
-	assert.Contains(t, buildInstructions(), "get_components")
-	assert.Contains(t, buildInstructions(), "terminate_workflow")
+	assert.Contains(t, buildInstructions(true), "get_components")
+	assert.Contains(t, buildInstructions(true), "terminate_workflow")
+}
+
+func TestBuildInstructionsWithoutWorkflows(t *testing.T) {
+	t.Parallel()
+	instructions := buildInstructions(false)
+	assert.Contains(t, instructions, "get_components")
+	assert.NotContains(t, instructions, "terminate_workflow")
+	assert.Contains(t, instructions, "\n\n### Tool Call Validity", "sections stay separated by a blank line")
+}
+
+func TestFlagOrEnv(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		flag bool
+		env  string
+		want bool
+	}{
+		{false, "", false},
+		{true, "", true},
+		{false, "true", true},
+		{false, "TRUE", true},
+		{false, "1", true},
+		{false, "false", false},
+		{false, "yes please", false},
+		{true, "false", true},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, flagOrEnv(tt.flag, tt.env), "flag=%v env=%q", tt.flag, tt.env)
+	}
 }
 
 // testJWKS returns a key set holding one freshly generated signing key,

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +34,7 @@ const (
 	telemetryFlushTimeout = 10 * time.Second
 	logLevelEnv           = "DAPR_MCP_SERVER_LOG_LEVEL"
 	corsOriginEnv         = "DAPR_MCP_CORS_ORIGIN"
+	disableWorkflowsEnv   = "DAPR_MCP_SERVER_DISABLE_WORKFLOW_TOOLS"
 	corsAllowMethods      = "GET, POST, PUT, DELETE, OPTIONS"
 	corsAllowHeaders      = "Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version"
 	corsExposeHeaders     = "Mcp-Session-Id, Mcp-Protocol-Version"
@@ -46,6 +48,7 @@ var (
 	showVersion     = flag.Bool("version", false, "print the version and exit")
 	healthCheck     = flag.Bool("health-check", false, "run a health check against the running server and exit")
 	healthCheckAddr = flag.String("health-check-addr", "", "host:port probed by --health-check (default: derived from --http, else "+defaultHealthCheckAddr+")")
+	disableWorkflow = flag.Bool("disable-workflow-tools", false, "do not register the workflow tools (also "+disableWorkflowsEnv+"=true)")
 )
 
 func main() {
@@ -142,14 +145,19 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer daprClient.Close()
 
-	instructions := buildInstructions()
+	workflows := !flagOrEnv(*disableWorkflow, os.Getenv(disableWorkflowsEnv))
+	if !workflows {
+		logger.Info("Workflow tools disabled")
+	}
+
+	instructions := buildInstructions(workflows)
 	logger.Debug("Server instructions configured", "instructions", instructions)
 
 	server := newMCPServer(instructions)
 
 	healthChecker := health.NewHandler(daprClient, Version, logger)
 
-	if _, err = registerTools(ctx, server, daprClient, toolMetrics, logger); err != nil {
+	if _, err = registerTools(ctx, server, daprClient, workflows, toolMetrics, logger); err != nil {
 		return fmt.Errorf("register tools: %w", err)
 	}
 	healthChecker.SetStartupDone(true)
@@ -204,7 +212,9 @@ func initializeDaprClient(ctx context.Context, newClient daprClientFactory, retr
 	}
 }
 
-func buildInstructions() string {
+// buildInstructions returns the safety rules sent to connecting agents.
+// The workflow rule is left out when the workflow tools are not registered.
+func buildInstructions(workflows bool) string {
 	var b strings.Builder
 	b.WriteString("You are an expert AI assistant for Dapr microservices. Your role is to translate user requests into precise, deterministic, and safe Dapr MCP tool calls.\n\n")
 	b.WriteString("### Global Safety Rules\n")
@@ -212,10 +222,23 @@ func buildInstructions() string {
 	b.WriteString("- **Serialization**: Metadata fields MUST be a dictionary/map (e.g., `{}`) and NEVER a quoted string (e.g., `\"{}\"`).\n")
 	b.WriteString("- **Multi-Step Workflow**: When multiple operations are requested, execute them sequentially — **one tool call at a time**.\n")
 	b.WriteString("- **Forbidden Actions**: NEVER invent component names, keys, topics, workflow names, instance IDs, or cryptographic parameters.\n")
-	b.WriteString("- **Workflows**: The workflow tools need no component. Take instance IDs from `start_workflow` or `list_workflows`, and confirm with the user before `terminate_workflow` or `purge_workflow` unless the user explicitly asked for it.\n\n")
+	if workflows {
+		b.WriteString("- **Workflows**: The workflow tools need no component. Take instance IDs from `start_workflow` or `list_workflows`, and confirm with the user before `terminate_workflow` or `purge_workflow` unless the user explicitly asked for it.\n")
+	}
+	b.WriteString("\n")
 	b.WriteString("### Tool Call Validity\n")
 	b.WriteString("Consult the tool's Description for specific component rules (e.g., key formatting, security warnings).\n")
 	return b.String()
+}
+
+// flagOrEnv reports whether a boolean setting is on.
+// The flag wins; otherwise env is parsed as a boolean, and anything unparseable is false.
+func flagOrEnv(flagValue bool, env string) bool {
+	if flagValue {
+		return true
+	}
+	enabled, err := strconv.ParseBool(env)
+	return err == nil && enabled
 }
 
 // corsMiddleware adds CORS headers for origin and answers preflight requests.

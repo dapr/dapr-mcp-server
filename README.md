@@ -50,6 +50,7 @@ The [configuration guide](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server
 | `--http <addr>` | unset (stdio) | Serve streamable HTTP on this address instead of stdin/stdout. Health probes are served on `/livez`, `/readyz` and `/startupz`. |
 | `--health-check` | `false` | Probe `/livez` of a running server and exit 0 if it answers 200, 1 otherwise. Used by the container `HEALTHCHECK`. |
 | `--health-check-addr <host:port>` | from `--http`, else `localhost:8080` | Address `--health-check` probes. A wildcard host such as `0.0.0.0` is probed as `localhost`. |
+| `--disable-workflow-tools` | `false` | Do not register the workflow tools. `DAPR_MCP_SERVER_DISABLE_WORKFLOW_TOOLS=true` does the same. Use it when the sidecar cannot run workflows, or when agents should not start, terminate or purge them. |
 | `--version` | `false` | Print the version and exit. |
 
 Logs are written as JSON to stderr, so they never mix with the stdio transport on stdout. `/readyz` returns 503 while the Dapr sidecar is unreachable.
@@ -77,7 +78,7 @@ AI coding agents contributing to this repo: see [AGENTS.md](./AGENTS.md). For hu
 
 All tools, with links to their entries in the [tool reference](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/). Core tools are always registered; conditional tools register only when a matching Dapr component exists. The server follows components that Dapr hot-reloads: each time a client lists tools or calls `get_components`, it checks the sidecar, adds a building block's tools when its first component appears and removes them when its last one goes, and tells connected clients the tool list changed.
 
-The workflow tools need Dapr 1.18.2 or later. On older runtimes, `get_workflow_history` against a sidecar without an actor state store makes daprd exit ([dapr/dapr#10217](https://github.com/dapr/dapr/issues/10217), fixed in 1.18.2).
+The workflow tools need Dapr 1.18.2 or later. On older runtimes, `get_workflow_history` against a sidecar without an actor state store makes daprd exit ([dapr/dapr#10217](https://github.com/dapr/dapr/issues/10217), fixed in 1.18.2). To run without them, start the server with `--disable-workflow-tools`.
 
 | Category | Tool | Registration | Notes |
 | --- | --- | --- | --- |
