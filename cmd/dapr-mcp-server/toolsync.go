@@ -89,11 +89,11 @@ type toolSyncer struct {
 	applied    uint64 // number of the newest fetch applied
 }
 
-// registerTools registers the core tools (including workflow) and the tools of each building block
-// that has at least one component loaded in the sidecar.
+// registerTools registers the core tools, the workflow tools unless workflows is false,
+// and the tools of each building block that has at least one component loaded in the sidecar.
 // The returned syncer updates the building-block tools as components change:
 // before every tools/list request and after every successful get_components call.
-func registerTools(ctx context.Context, server *mcp.Server, client dapr.Client, toolMetrics *telemetry.ToolMetrics, logger *slog.Logger) (*toolSyncer, error) {
+func registerTools(ctx context.Context, server *mcp.Server, client dapr.Client, workflows bool, toolMetrics *telemetry.ToolMetrics, logger *slog.Logger) (*toolSyncer, error) {
 	syncer := &toolSyncer{
 		server:     server,
 		client:     client,
@@ -106,9 +106,11 @@ func registerTools(ctx context.Context, server *mcp.Server, client dapr.Client, 
 	metadata.RegisterTools(server, client, toolMetrics, metadata.WithComponentsObserver(syncer.startFetch))
 	invoke.RegisterTools(server, client, toolMetrics)
 	actor.RegisterTools(server, client, toolMetrics)
-	// Workflows are part of the Dapr runtime, not a component,
-	// so the client reuses the sidecar's gRPC connection.
-	workflow.RegisterTools(server, dtworkflow.NewClient(client.GrpcClientConn()), toolMetrics)
+	if workflows {
+		// Workflows are part of the Dapr runtime, not a component,
+		// so the client reuses the sidecar's gRPC connection.
+		workflow.RegisterTools(server, dtworkflow.NewClient(client.GrpcClientConn()), toolMetrics)
+	}
 
 	if err := syncer.refresh(ctx); err != nil {
 		return nil, err

@@ -172,7 +172,7 @@ func TestRegisterTools(t *testing.T) {
 			client.On("GetMetadata", mock.Anything).Return(metadataWithTypes(tt.types...), nil)
 			server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0.0.0"}, nil)
 
-			_, err := registerTools(context.Background(), server, client, nil, discardLogger())
+			_, err := registerTools(context.Background(), server, client, true, nil, discardLogger())
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, listToolNames(t, server))
 		})
@@ -188,7 +188,7 @@ func TestToolInputSchemasAreNotNullable(t *testing.T) {
 		"lock.redis", "conversation.echo", "crypto.dapr.localstorage",
 	), nil)
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0.0.0"}, nil)
-	_, err := registerTools(context.Background(), server, client, nil, discardLogger())
+	_, err := registerTools(context.Background(), server, client, true, nil, discardLogger())
 	require.NoError(t, err)
 
 	for _, tool := range listTools(t, server) {
@@ -198,13 +198,24 @@ func TestToolInputSchemasAreNotNullable(t *testing.T) {
 	}
 }
 
+func TestRegisterToolsWithoutWorkflows(t *testing.T) {
+	client := newTestDaprClient()
+	client.On("GetMetadata", mock.Anything).Return(metadataWithTypes("state.redis"), nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0.0.0"}, nil)
+
+	_, err := registerTools(context.Background(), server, client, false, nil, discardLogger())
+	require.NoError(t, err)
+	nonWorkflowCore := []string{"get_components", "invoke_actor_method", "invoke_service"}
+	assert.Equal(t, sortedConcat(nonWorkflowCore, stateTools), listToolNames(t, server))
+}
+
 func TestRegisterToolsMetadataError(t *testing.T) {
 	client := newTestDaprClient()
 	sidecarErr := errors.New("sidecar unavailable")
 	client.On("GetMetadata", mock.Anything).Return(nil, sidecarErr)
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0.0.0"}, nil)
 
-	_, err := registerTools(context.Background(), server, client, nil, discardLogger())
+	_, err := registerTools(context.Background(), server, client, true, nil, discardLogger())
 	require.ErrorIs(t, err, sidecarErr)
 	assert.Equal(t, coreTools, listToolNames(t, server), "core tools register before component discovery")
 }

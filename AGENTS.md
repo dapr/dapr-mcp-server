@@ -87,7 +87,7 @@ For AI agents that invoke tools on a running `dapr-mcp-server` instance.
 
 Before invoking anything component-specific (state, pub/sub, secrets, binding, lock, conversation, crypto), call `get_components`. It returns the live list of Dapr components the sidecar knows about — their names, types, versions, and capabilities. Treat it as the **authoritative source** for component names. Do not guess or memoize.
 
-The only always-available tools that don't need a prior `get_components` call are: `get_components` itself, `invoke_service`, `invoke_actor_method`, and the workflow tools.
+The only always-available tools that don't need a prior `get_components` call are: `get_components` itself, `invoke_service`, `invoke_actor_method`, and the workflow tools (unless the server runs with `--disable-workflow-tools`).
 
 ### Decision tree: which tool?
 

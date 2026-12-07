@@ -63,7 +63,7 @@ func sessionToolNames(t *testing.T, session *mcp.ClientSession) []string {
 func newSyncedServer(t *testing.T, client *testDaprClient) (*mcp.Server, *toolSyncer) {
 	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0.0.0"}, nil)
-	syncer, err := registerTools(context.Background(), server, client, nil, discardLogger())
+	syncer, err := registerTools(context.Background(), server, client, true, nil, discardLogger())
 	require.NoError(t, err)
 	return server, syncer
 }
@@ -145,7 +145,7 @@ func TestListToolsSyncsOncePerPagedList(t *testing.T) {
 	client.On("GetMetadata", mock.Anything).Return(metadataWithTypes(), nil)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0.0.0"}, &mcp.ServerOptions{PageSize: 2})
-	_, err := registerTools(context.Background(), server, client, nil, discardLogger())
+	_, err := registerTools(context.Background(), server, client, true, nil, discardLogger())
 	require.NoError(t, err)
 	session, _ := connectSession(t, server)
 
