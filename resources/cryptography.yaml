@@ -6,5 +6,8 @@ spec:
   type: crypto.dapr.localstorage
   version: v1
   metadata:
+    # Directory of key files. A raw 32-byte file is loaded as a 256-bit
+    # symmetric key. Create the key encrypt_data uses by default with:
+    #   openssl rand -out keys/symmetric-key-256 32
     - name: path
       value: ./keys/

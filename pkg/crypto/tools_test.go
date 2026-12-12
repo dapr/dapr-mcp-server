@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"testing"
 
 	dapr "github.com/dapr/go-sdk/client"
@@ -56,6 +57,22 @@ func TestEncryptTool(t *testing.T) {
 			wantKey:       DefaultKeyName,
 			wantAlgorithm: DefaultKeyWrapAlgorithm,
 			wantCipher:    base64.StdEncoding.EncodeToString([]byte{0x00, 0xff, 0x10}),
+		},
+		{
+			name:          "caller selects RSA for compatibility",
+			args:          EncryptArgs{ComponentName: "vault", PlainText: "secret", KeyName: "rsa-private-key.pem", KeyWrapAlgorithm: "RSA"},
+			stream:        bytes.NewReader([]byte("c")),
+			wantKey:       "rsa-private-key.pem",
+			wantAlgorithm: "RSA",
+			wantCipher:    base64.StdEncoding.EncodeToString([]byte("c")),
+		},
+		{
+			name:          "caller selects RSA-OAEP-256 for compatibility",
+			args:          EncryptArgs{ComponentName: "vault", PlainText: "secret", KeyName: "rsa-private-key.pem", KeyWrapAlgorithm: "RSA-OAEP-256"},
+			stream:        bytes.NewReader([]byte("c")),
+			wantKey:       "rsa-private-key.pem",
+			wantAlgorithm: "RSA-OAEP-256",
+			wantCipher:    base64.StdEncoding.EncodeToString([]byte("c")),
 		},
 		{
 			name:          "caller key and algorithm",
@@ -115,6 +132,57 @@ func TestEncryptTool(t *testing.T) {
 			assert.NotContains(t, logs.String(), tt.args.PlainText)
 		})
 	}
+}
+
+// TestEncryptDefaultsToSymmetricKeyWrap checks that encrypt_data with no key
+// name and no algorithm asks Dapr for an A256KW wrap with the default
+// 256-bit symmetric key, not an RSA wrap.
+func TestEncryptDefaultsToSymmetricKeyWrap(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "A256KW", DefaultKeyWrapAlgorithm)
+	assert.Equal(t, "symmetric-key-256", DefaultKeyName)
+
+	mockClient := new(mocks.MockDaprClient)
+	mockClient.On("Encrypt", mock.Anything, mock.Anything, dapr.EncryptOptions{
+		ComponentName:    "vault",
+		KeyName:          "symmetric-key-256",
+		KeyWrapAlgorithm: "A256KW",
+	}).Return(bytes.NewReader([]byte("c")), nil)
+	h, _ := newTestHandler(mockClient)
+
+	res, _, err := h.encrypt(context.Background(), nil, EncryptArgs{ComponentName: "vault", PlainText: "secret"})
+	require.NoError(t, err)
+	require.False(t, res.IsError, textOf(t, res))
+	mockClient.AssertExpectations(t)
+}
+
+// TestDecryptRSAWrappedCipherText checks that cipher text wrapped with RSA
+// before the default became A256KW still decrypts: decrypt_data takes no key
+// wrap argument and hands Dapr the cipher text unchanged, so Dapr reads the
+// key and algorithm from the cipher text header.
+func TestDecryptRSAWrappedCipherText(t *testing.T) {
+	t.Parallel()
+	_, hasAlgorithm := reflect.TypeFor[DecryptArgs]().FieldByName("KeyWrapAlgorithm")
+	assert.False(t, hasAlgorithm, "decrypt_data must read the key wrap algorithm from the cipher text header")
+
+	const plainText = "encrypted with the old RSA default"
+	cipher := []byte("dapr.io/enc/v1\n{\"k\":\"rsa-private-key.pem\",\"kw\":\"RSA\"}\n\x00\x9f\xff")
+
+	mockClient := new(mocks.MockDaprClient)
+	mockClient.On("Decrypt", mock.Anything, mock.MatchedBy(func(r io.Reader) bool {
+		b, err := io.ReadAll(r)
+		return err == nil && bytes.Equal(b, cipher)
+	}), dapr.DecryptOptions{ComponentName: "vault"}).Return(bytes.NewReader([]byte(plainText)), nil)
+	h, _ := newTestHandler(mockClient)
+
+	res, out, err := h.decrypt(context.Background(), nil, DecryptArgs{
+		ComponentName: "vault",
+		CipherText:    base64.StdEncoding.EncodeToString(cipher),
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError, textOf(t, res))
+	assert.Equal(t, plainText, out.(map[string]string)["plain_text"])
+	mockClient.AssertExpectations(t)
 }
 
 func TestDecryptTool(t *testing.T) {

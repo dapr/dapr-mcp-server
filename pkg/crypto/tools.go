@@ -28,11 +28,14 @@ const (
 	attrAlgorithm = "dapr.crypto.algorithm"
 	attrKeyName   = "dapr.crypto.key_name"
 
-	// DefaultKeyName is the key encrypt_data uses when the caller names none.
-	DefaultKeyName = "rsa-private-key.pem"
+	// DefaultKeyName is the key encrypt_data uses when the caller names none:
+	// a 256-bit symmetric key, as DefaultKeyWrapAlgorithm needs.
+	DefaultKeyName = "symmetric-key-256"
 	// DefaultKeyWrapAlgorithm is the key wrap algorithm encrypt_data uses
-	// when the caller names none.
-	DefaultKeyWrapAlgorithm = "RSA"
+	// when the caller names none. A256KW is a symmetric key wrap, so data
+	// wrapped with it is not open to harvest-now-decrypt-later attacks by a
+	// future quantum computer the way RSA-wrapped data is.
+	DefaultKeyWrapAlgorithm = "A256KW"
 )
 
 // CryptoClient defines the interface for cryptography operations.
@@ -45,8 +48,8 @@ type CryptoClient interface {
 type EncryptArgs struct {
 	ComponentName    string `json:"componentName" jsonschema:"The name of the Dapr Cryptography component."`
 	PlainText        string `json:"plainText" jsonschema:"The plain text message to be encrypted."`
-	KeyName          string `json:"keyName,omitempty" jsonschema:"Optional name (or name/version) of the key to encrypt with. Default is 'rsa-private-key.pem'."`
-	KeyWrapAlgorithm string `json:"keyWrapAlgorithm,omitempty" jsonschema:"Optional key wrap algorithm (e.g., 'RSA', 'RSA-OAEP-256', 'A256KW'). Default is 'RSA'."`
+	KeyName          string `json:"keyName,omitempty" jsonschema:"Optional name (or name/version) of the key to encrypt with. Default is 'symmetric-key-256', a 256-bit symmetric key."`
+	KeyWrapAlgorithm string `json:"keyWrapAlgorithm,omitempty" jsonschema:"Optional key wrap algorithm. Default and recommended is 'A256KW'. 'RSA' and 'RSA-OAEP-256' are kept for compatibility only, because they are not post-quantum safe."`
 }
 
 // DecryptArgs are the arguments of the decrypt_data tool.
@@ -166,7 +169,8 @@ func RegisterTools(server *mcp.Server, client CryptoClient, metrics *telemetry.T
 		Description: "Encrypts arbitrary plain text data using a Dapr cryptography component. **This is a SIDE-EFFECT action (mutates data form) that is NOT IDEMPOTENT.** Use ONLY when the user explicitly says 'encrypt this' or 'store this encrypted'.\n\n" +
 			"**GUIDANCE:**\n" +
 			"1. Use `get_components` to find the `componentName` of the cryptography component.\n" +
-			"2. `keyName` defaults to '" + DefaultKeyName + "' and `keyWrapAlgorithm` defaults to '" + DefaultKeyWrapAlgorithm + "'.\n\n" +
+			"2. `keyName` defaults to '" + DefaultKeyName + "' and `keyWrapAlgorithm` defaults to '" + DefaultKeyWrapAlgorithm + "'.\n" +
+			"3. Use the recommended '" + DefaultKeyWrapAlgorithm + "' key wrap with a 256-bit symmetric key. 'RSA' and 'RSA-OAEP-256' are kept for compatibility only, because they are not post-quantum safe: pass them only when the user explicitly asks for them, together with an RSA `keyName`.\n\n" +
 			"**ARGUMENT RULES:**\n" +
 			"1. **REQUIRED INPUTS**: You MUST provide non-empty values for `componentName` and `plainText`.\n" +
 			"2. **CLARIFICATION**: If any required input is missing, you MUST ask the user for clarification.\n\n" +

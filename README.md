@@ -29,6 +29,15 @@ dapr run --app-id dapr-mcp-server --resources-path resources -- dapr-mcp-server
 dapr run --app-id dapr-mcp-server --resources-path resources -- dapr-mcp-server --http :8080
 ```
 
+The `cryptography-vault` component in `resources/` reads keys from `./keys/`. `encrypt_data` wraps data keys with A256KW and the 256-bit symmetric key `symmetric-key-256` by default, so create that key before encrypting:
+
+```bash
+mkdir -p keys
+openssl rand -out keys/symmetric-key-256 32
+```
+
+RSA and RSA-OAEP-256 key wraps are kept for compatibility only, because they are not post-quantum safe. To use one, pass `keyWrapAlgorithm` and the `keyName` of an RSA key explicitly. `decrypt_data` reads the key and algorithm from the cipher text header, so data encrypted earlier with RSA still decrypts as long as its RSA key stays in `keys/`.
+
 With `--http`, connect any MCP client to `http://localhost:8080/`. The container image is meant for Kubernetes, where the Dapr sidecar injector adds the sidecar through the `dapr.io/enabled: "true"` and `dapr.io/app-id` pod annotations. For the complete walk-through (components, auth, OTEL, verification), see the [getting started guide](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-getting-started/).
 
 ## Install
@@ -106,8 +115,8 @@ The workflow tools need Dapr 1.18.2 or later. On older runtimes, `get_workflow_h
 | secrets | [`get_secret`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#get_secret) | `secretstores.*` | Single secret |
 | secrets | [`get_bulk_secrets`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#get_bulk_secrets) | `secretstores.*` | High-risk; bulk fetch |
 | conversation | [`converse_with_llm`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#converse_with_llm) | `conversation.*` | Delegate to a downstream LLM |
-| crypto | [`encrypt_data`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#encrypt_data) | `crypto.*` | RSA encrypt |
-| crypto | [`decrypt_data`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#decrypt_data) | `crypto.*` | RSA decrypt |
+| crypto | [`encrypt_data`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#encrypt_data) | `crypto.*` | A256KW key wrap by default |
+| crypto | [`decrypt_data`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#decrypt_data) | `crypto.*` | Algorithm read from the cipher text header |
 | lock | [`acquire_lock`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#acquire_lock) | `lock.*` | Distributed mutex |
 | lock | [`release_lock`](https://docs.dapr.io/developing-ai/mcp/dapr-mcp-server/dapr-mcp-server-tool-reference/#release_lock) | `lock.*` | Pair with `acquire_lock` |
 
