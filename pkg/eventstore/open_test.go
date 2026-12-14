@@ -3,6 +3,7 @@ package eventstore
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -112,4 +113,36 @@ func (c *callCountingClient) wait(ctx context.Context) {
 	case <-time.After(lockTestTimeout):
 		panic("the writes of a new stream did not run concurrently")
 	}
+}
+
+func TestFailedOpenOfTheStandaloneStreamDropsTheSessionState(t *testing.T) {
+	t.Parallel()
+	fake := mocks.NewFakeStateStore()
+	s := newTestStore(t, fake)
+	fake.SetGetErr(errors.New("state store unavailable"))
+
+	// The SDK opens the standalone stream only while creating a session, and never
+	// calls SessionClosed for a session it failed to create.
+	err := s.Open(context.Background(), "sess", standaloneStream)
+	require.ErrorIs(t, err, ErrUnavailable)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Empty(t, s.sessions, "the failed session must not stay in memory")
+	assert.Empty(t, s.streams, "the failed session's streams must not stay in memory")
+}
+
+func TestFailedOpenOfARequestStreamKeepsTheSessionState(t *testing.T) {
+	t.Parallel()
+	fake := mocks.NewFakeStateStore()
+	s := newTestStore(t, fake)
+	require.NoError(t, s.Open(context.Background(), "sess", standaloneStream))
+	fake.SaveErr = errors.New("state store unavailable")
+
+	err := s.Open(context.Background(), "sess", rand.Text())
+	require.ErrorIs(t, err, ErrUnavailable)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Contains(t, s.sessions, "sess", "a live session survives a failed request stream")
 }

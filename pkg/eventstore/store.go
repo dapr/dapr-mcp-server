@@ -136,6 +136,11 @@ func (s *Store) Open(ctx context.Context, sessionID, streamID string) error {
 	if err == nil || errors.Is(err, ErrSessionClosed) {
 		return err
 	}
+	if streamID == standaloneStream {
+		// The SDK opens the standalone stream only while creating the session. If that fails,
+		// the session never exists and SessionClosed never runs to forget it.
+		s.dropSession(sessionID)
+	}
 	return &unavailableError{cause: err}
 }
 
