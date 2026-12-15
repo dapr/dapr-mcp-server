@@ -63,8 +63,22 @@ func TestCheckFile(t *testing.T) {
 		{"YAML tlsmlkem=0 fails", "deploy/values.yaml", "env:\n  GODEBUG: tlsmlkem=0\n", "tlsmlkem=0"},
 		{"yml tlsmlkem=0 fails", ".github/workflows/x.yml", "env:\n  GODEBUG: \"tlsmlkem = 0\"\n", "tlsmlkem=0"},
 		{"shell tlsmlkem=0 fails", "scripts/run.sh", "export GODEBUG=tlsmlkem=0\n", "tlsmlkem=0"},
-		{"shell tlsmlkem=00 is not a match", "scripts/run.sh", "echo tlsmlkem=01\n", ""},
+		{"shell tlsmlkem=01 is not a match", "scripts/run.sh", "echo tlsmlkem=01\n", ""},
 		{"markdown is not checked", "README.md", "Do not set tlsmlkem=0.\n", ""},
+		{"server.json tlsmlkem=1 passes", "server.json", `{"environmentVariables": [{"name": "GODEBUG", "default": "tlsmlkem=1"}]}`, ""},
+		{"server.json tlsmlkem=0 fails", "server.json", `{"environmentVariables": [{"name": "GODEBUG", "default": "tlsmlkem=0"}]}`, "tlsmlkem=0"},
+
+		// Comments do not configure anything.
+		{"shell comment passes", "scripts/run.sh", "# Do not set tlsmlkem=0.\nexport GODEBUG=http2debug=1\n", ""},
+		{"shell trailing comment passes", "scripts/run.sh", "export GODEBUG=http2debug=1 # not tlsmlkem=0\n", ""},
+		{"shell quoted # keeps the setting", "scripts/run.sh", "export GODEBUG=\"a=1 #,tlsmlkem=0\"\n", "tlsmlkem=0"},
+		{"YAML comment passes", "deploy/values.yaml", "# tlsmlkem=0 is not allowed\nenv:\n  GODEBUG: tlsmlkem=1\n", ""},
+		{"YAML setting before comment fails", "deploy/values.yaml", "env:\n  GODEBUG: tlsmlkem=0 # temporary\n", "tlsmlkem=0"},
+		{"Dockerfile comment passes", "Dockerfile", "# tlsmlkem=0 is not allowed\nFROM scratch\n", ""},
+		{"Dockerfile mid-line # is an argument", "Dockerfile", "ENV GODEBUG=a #tlsmlkem=0\n", "tlsmlkem=0"},
+		{"go.mod comment passes", "go.mod", "module m\n\ngo 1.26\n\n// tlsmlkem=0 is not allowed\ngodebug tlsmlkem=1\n", ""},
+		{"Go comment passes", "main.go", "package main\n\n// Do not set tlsmlkem=0.\nfunc main() {}\n", ""},
+		{"Go raw string tlsmlkem=0 fails", "main.go", "package main\n\nconst env = `\nGODEBUG=tlsmlkem=0\n`\n", "tlsmlkem=0"},
 
 		// CurvePreferences.
 		{"CurvePreferences with X25519MLKEM768 passes", "tls.go", goSrc("cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.X25519}"), ""},
@@ -72,18 +86,29 @@ func TestCheckFile(t *testing.T) {
 		{"CurvePreferences with SecP384r1MLKEM1024 passes", "tls.go", goSrc("cfg.CurvePreferences = []tls.CurveID{tls.SecP384r1MLKEM1024}"), ""},
 		{"CurvePreferences append with hybrid passes", "tls.go", goSrc("cfg.CurvePreferences = append(curves, tls.X25519MLKEM768)"), ""},
 		{"CurvePreferences nil passes", "tls.go", goSrc("cfg.CurvePreferences = nil"), ""},
+		{"CurvePreferences empty literal passes", "tls.go", goSrc("cfg.CurvePreferences = []tls.CurveID{}"), ""},
+		{"CurvePreferences empty literal in Config passes", "tls.go", goSrc("_ = &tls.Config{CurvePreferences: []tls.CurveID{}}"), ""},
+		{"CurvePreferences append to hybrid literal passes", "tls.go", goSrc("cfg.CurvePreferences = append([]tls.CurveID{tls.X25519MLKEM768}, curves...)"), ""},
+		{"CurvePreferences append hybrid literal spread passes", "tls.go", goSrc("cfg.CurvePreferences = append(curves, []tls.CurveID{tls.X25519MLKEM768}...)"), ""},
 		{"CurvePreferences without hybrid fails", "tls.go", goSrc("cfg.CurvePreferences = []tls.CurveID{tls.X25519, tls.CurveP256}"), "names no hybrid"},
 		{"CurvePreferences literal without hybrid fails", "tls.go", goSrc("_ = &tls.Config{CurvePreferences: []tls.CurveID{tls.CurveP384}}"), "names no hybrid"},
 		{"CurvePreferences from variable fails", "tls.go", goSrc("cfg.CurvePreferences = curves"), "write the list inline"},
 		{"CurvePreferences from call fails", "tls.go", goSrc("cfg.CurvePreferences = pick(curves)"), "write the list inline"},
 		{"CurvePreferences append without hybrid fails", "tls.go", goSrc("cfg.CurvePreferences = append(curves, tls.X25519)"), "write the list inline"},
+		{"CurvePreferences hybrid sliced away fails", "tls.go", goSrc("cfg.CurvePreferences = append([]tls.CurveID{tls.X25519MLKEM768}[1:], tls.X25519)"), "write the list inline"},
+		{"CurvePreferences hybrid inside a call fails", "tls.go", goSrc("cfg.CurvePreferences = []tls.CurveID{pick(tls.X25519MLKEM768)}"), "names no hybrid"},
+		{"CurvePreferences multi-result assignment fails", "tls.go", goSrc("var err error\ncfg.CurvePreferences, err = load()\n_ = err"), "write the list inline"},
 
 		// MaxVersion.
 		{"MaxVersion TLS 1.3 passes", "tls.go", goSrc("cfg.MaxVersion = tls.VersionTLS13"), ""},
 		{"MaxVersion 0x0304 passes", "tls.go", goSrc("_ = tls.Config{MaxVersion: 0x0304}"), ""},
 		{"MaxVersion uint16 TLS 1.3 passes", "tls.go", goSrc("cfg.MaxVersion = uint16(tls.VersionTLS13)"), ""},
 		{"MaxVersion zero passes", "tls.go", goSrc("cfg.MaxVersion = 0"), ""},
-		{"MaxVersion variable passes", "tls.go", goSrc("cfg.MaxVersion = v"), ""},
+		{"MaxVersion variable fails", "tls.go", goSrc("cfg.MaxVersion = v"), "write it inline"},
+		{"MaxVersion named constant fails", "tls.go", goSrc("const maxTLS = tls.VersionTLS12\ncfg.MaxVersion = maxTLS"), "write it inline"},
+		{"MaxVersion call fails", "tls.go", goSrc("cfg.MaxVersion = pick(v)"), "write it inline"},
+		{"MaxVersion uint16 variable fails", "tls.go", goSrc("cfg.MaxVersion = uint16(v)"), "write it inline"},
+		{"MaxVersion multi-result assignment fails", "tls.go", goSrc("var err error\ncfg.MaxVersion, err = load()\n_ = err"), "write it inline"},
 		{"MaxVersion TLS 1.2 fails", "tls.go", goSrc("cfg.MaxVersion = tls.VersionTLS12"), "MaxVersion caps TLS"},
 		{"MaxVersion literal TLS 1.1 fails", "tls.go", goSrc("_ = &tls.Config{MaxVersion: tls.VersionTLS11}"), "MaxVersion caps TLS"},
 		{"MaxVersion 0x0303 fails", "tls.go", goSrc("_ = tls.Config{MaxVersion: 0x0303}"), "MaxVersion caps TLS"},
@@ -157,6 +182,7 @@ func TestWalkFilesAndCheckFiles(t *testing.T) {
 	write(".git/config.yaml", "GODEBUG: tlsmlkem=0\n")
 	write("testdata/run.sh", "export GODEBUG=tlsmlkem=0\n")
 	write("deploy/run.sh", "export GODEBUG=tlsmlkem=0\n")
+	write("cmd/env.go", "package main\n\n// tlsmlkem=0 in a comment passes.\nconst env = `\nGODEBUG=tlsmlkem=0\n`\n")
 
 	files, err := walkFiles(root)
 	if err != nil {
@@ -166,7 +192,7 @@ func TestWalkFilesAndCheckFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"go.mod": 3, "deploy/run.sh": 1}
+	want := map[string]int{"go.mod": 3, "deploy/run.sh": 1, "cmd/env.go": 5}
 	if len(got) != len(want) {
 		t.Fatalf("want findings in %v, got %v", want, got)
 	}

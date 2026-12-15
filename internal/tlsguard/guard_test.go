@@ -35,6 +35,7 @@ const (
 	fixCurvesNone   = "CurvePreferences names no hybrid post-quantum curve; add tls.X25519MLKEM768 (or tls.SecP256r1MLKEM768 or tls.SecP384r1MLKEM1024), or leave CurvePreferences unset to keep Go's defaults"
 	fixCurvesOpaque = "CurvePreferences is set from a value this check cannot read; write the list inline (for example []tls.CurveID{tls.X25519MLKEM768, tls.X25519}) so it can confirm a hybrid post-quantum curve is in it"
 	fixMaxVersion   = "MaxVersion caps TLS at 1.2 or older, where the hybrid post-quantum key exchange is not available; remove MaxVersion or set it to tls.VersionTLS13"
+	fixMaxOpaque    = "MaxVersion is set from a value this check cannot read; write it inline as tls.VersionTLS13, or remove MaxVersion, so it can confirm TLS 1.3 stays available"
 )
 
 // hybridCurves are the crypto/tls curve IDs that use a post-quantum hybrid
@@ -53,7 +54,12 @@ var oldTLSVersions = map[string]bool{
 	"VersionTLS12": true,
 }
 
-const versionTLS12 = 0x0303
+const (
+	versionTLS12 = 0x0303
+	// tls13Const is the crypto/tls constant for TLS 1.3, the only named
+	// MaxVersion value the check accepts.
+	tls13Const = "VersionTLS13"
+)
 
 var (
 	goDirectiveRE = regexp.MustCompile(`^go\s+(\d+)\.(\d+)`)
@@ -76,46 +82,61 @@ func skipPath(p string) bool {
 	return false
 }
 
-// isGoDebugFile reports whether a path is a file where a GODEBUG setting can
-// take effect: go.mod, Go source, a Dockerfile, or a YAML or shell file.
-func isGoDebugFile(p string) bool {
+// fileKind is the kind of file a GODEBUG setting can take effect in, which
+// decides how its comments are written.
+type fileKind int
+
+const (
+	kindNone fileKind = iota
+	kindGoMod
+	kindGo
+	kindDockerfile
+	kindHashComments // YAML and shell.
+	kindJSON         // server.json and other MCP client configs.
+)
+
+// kindOf returns the kind of the file at a path, or kindNone when a GODEBUG
+// setting in it cannot take effect.
+func kindOf(p string) fileKind {
 	base := path.Base(p)
 	lower := strings.ToLower(base)
 	switch {
 	case base == "go.mod":
-		return true
+		return kindGoMod
 	case strings.HasSuffix(lower, ".go"):
-		return true
+		return kindGo
 	case lower == "dockerfile", lower == "containerfile",
 		strings.HasPrefix(lower, "dockerfile."), strings.HasSuffix(lower, ".dockerfile"):
-		return true
+		return kindDockerfile
 	}
 	switch path.Ext(lower) {
 	case ".yml", ".yaml", ".sh", ".bash":
-		return true
+		return kindHashComments
+	case ".json":
+		return kindJSON
 	}
-	return false
+	return kindNone
 }
 
 // checkFile runs every rule that applies to the file at the given
 // repository-relative path, with the given content.
 func checkFile(p string, src []byte) ([]finding, error) {
-	if skipPath(p) || !isGoDebugFile(p) {
+	if skipPath(p) {
 		return nil, nil
 	}
-	var out []finding
-	if path.Base(p) == "go.mod" {
-		out = append(out, checkGoMod(p, src)...)
+	switch kindOf(p) {
+	case kindGoMod:
+		return append(checkGoMod(p, src), checkTLSMLKEM(p, src, stripSlashComment)...), nil
+	case kindGo:
+		return checkGoSource(p, src)
+	case kindDockerfile:
+		return checkTLSMLKEM(p, src, stripFullLineHashComment), nil
+	case kindHashComments:
+		return checkTLSMLKEM(p, src, stripHashComment), nil
+	case kindJSON:
+		return checkTLSMLKEM(p, src, func(line string) string { return line }), nil
 	}
-	out = append(out, checkTLSMLKEM(p, src)...)
-	if strings.HasSuffix(p, ".go") {
-		found, err := checkGoSource(p, src)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, found...)
-	}
-	return out, nil
+	return nil, nil
 }
 
 // checkGoMod fails a go directive below 1.24.
@@ -136,31 +157,86 @@ func checkGoMod(p string, src []byte) []finding {
 	return out
 }
 
-// checkTLSMLKEM fails any tlsmlkem=0 setting: a go.mod godebug line, a
-// //go:debug line, a Go string, or an environment setting in a Dockerfile,
-// YAML or shell file.
-func checkTLSMLKEM(p string, src []byte) []finding {
+// checkTLSMLKEM fails any tlsmlkem=0 setting outside a comment: a go.mod
+// godebug line, or an environment setting in a Dockerfile, YAML, shell or
+// JSON file. strip removes the comment, if any, from a line.
+func checkTLSMLKEM(p string, src []byte, strip func(string) string) []finding {
 	var out []finding
 	sc := bufio.NewScanner(bytes.NewReader(src))
 	sc.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
 	for n := 1; sc.Scan(); n++ {
-		if tlsmlkemOffRE.MatchString(sc.Text()) {
+		if tlsmlkemOffRE.MatchString(strip(sc.Text())) {
 			out = append(out, finding{File: p, Line: n, Msg: fixTLSMLKEM})
 		}
 	}
 	return out
 }
 
-// checkGoSource fails CurvePreferences and MaxVersion settings that switch
+// stripSlashComment removes a go.mod // comment from a line.
+func stripSlashComment(line string) string {
+	before, _, _ := strings.Cut(line, "//")
+	return before
+}
+
+// stripFullLineHashComment blanks a Dockerfile comment line. A Dockerfile
+// treats # as a comment only at the start of a line; anywhere else it is
+// part of the instruction's arguments.
+func stripFullLineHashComment(line string) string {
+	if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		return ""
+	}
+	return line
+}
+
+// stripHashComment removes a YAML or shell # comment from a line: a # at the
+// start of the line or after whitespace, outside quotes. An unclosed quote
+// keeps the rest of the line, so an unusual line is checked rather than
+// skipped.
+func stripHashComment(line string) string {
+	var quote rune
+	for i, r := range line {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// checkGoSource fails a tlsmlkem=0 setting in a //go:debug directive or a
+// string literal, and CurvePreferences and MaxVersion settings that switch
 // off the hybrid key exchange, whether set in a composite literal
 // (CurvePreferences: ...) or by assignment (cfg.CurvePreferences = ...).
+// Ordinary comments are ignored.
+//
+// The check reads syntax only, without type information, so it matches the
+// field names on any struct, not only crypto/tls.Config. Type-checking would
+// mean loading the whole module and its dependencies; a rare unrelated struct
+// with a MaxVersion or CurvePreferences field is the cheaper trade-off, and
+// one that trips the check can set the field inline to a passing value.
 func checkGoSource(p string, src []byte) ([]finding, error) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, p, src, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, p, src, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", p, err)
 	}
 	var out []finding
+	report := func(pos token.Pos, msg string) {
+		out = append(out, finding{File: p, Line: fset.Position(pos).Line, Msg: msg})
+	}
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			if strings.HasPrefix(c.Text, "//go:debug") && tlsmlkemOffRE.MatchString(c.Text) {
+				report(c.Pos(), fixTLSMLKEM)
+			}
+		}
+	}
 	check := func(field string, value ast.Expr) {
 		var msg string
 		switch field {
@@ -170,22 +246,34 @@ func checkGoSource(p string, src []byte) ([]finding, error) {
 			msg = maxVersionProblem(value)
 		}
 		if msg != "" {
-			out = append(out, finding{File: p, Line: fset.Position(value.Pos()).Line, Msg: msg})
+			report(value.Pos(), msg)
 		}
 	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch n := node.(type) {
+		case *ast.BasicLit:
+			if n.Kind == token.STRING {
+				if loc := tlsmlkemOffRE.FindStringIndex(n.Value); loc != nil {
+					// A raw string can span lines; report the line of the match.
+					report(n.Pos()+token.Pos(loc[0]), fixTLSMLKEM)
+				}
+			}
 		case *ast.KeyValueExpr:
 			if key, ok := n.Key.(*ast.Ident); ok {
 				check(key.Name, n.Value)
 			}
 		case *ast.AssignStmt:
-			if len(n.Lhs) != len(n.Rhs) {
-				return true
-			}
 			for i, lhs := range n.Lhs {
-				if sel, ok := lhs.(*ast.SelectorExpr); ok {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok {
+					continue
+				}
+				if len(n.Lhs) == len(n.Rhs) {
 					check(sel.Sel.Name, n.Rhs[i])
+				} else {
+					// cfg.CurvePreferences, err = load(): the value comes from
+					// a call, which the check cannot read.
+					check(sel.Sel.Name, n.Rhs[0])
 				}
 			}
 		}
@@ -201,16 +289,15 @@ func curvePreferencesProblem(value ast.Expr) string {
 	if id, ok := value.(*ast.Ident); ok && id.Name == "nil" {
 		return "" // nil keeps Go's defaults.
 	}
-	if call, ok := value.(*ast.CallExpr); ok {
-		if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "append" {
-			if namesHybridCurve(call) {
-				return ""
-			}
+	if _, ok := value.(*ast.CallExpr); ok {
+		if listHasHybridCurve(value) {
+			return ""
 		}
 		return fixCurvesOpaque
 	}
-	if _, ok := value.(*ast.CompositeLit); ok {
-		if namesHybridCurve(value) {
+	if lit, ok := value.(*ast.CompositeLit); ok {
+		// An empty list, like nil, keeps Go's defaults.
+		if len(lit.Elts) == 0 || listHasHybridCurve(lit) {
 			return ""
 		}
 		return fixCurvesNone
@@ -218,21 +305,62 @@ func curvePreferencesProblem(value ast.Expr) string {
 	return fixCurvesOpaque
 }
 
-// namesHybridCurve reports whether an expression names a hybrid curve
-// anywhere inside it.
-func namesHybridCurve(expr ast.Node) bool {
-	found := false
-	ast.Inspect(expr, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && hybridCurves[id.Name] {
-			found = true
+// listHasHybridCurve reports whether a curve list is certain to hold a hybrid
+// curve: a composite literal with one as an element, or an append that adds
+// one or appends to such a list. A hybrid curve named anywhere else, such as
+// inside a slice expression or a call, does not count, since the resulting
+// list may not hold it.
+func listHasHybridCurve(expr ast.Expr) bool {
+	switch v := ast.Unparen(expr).(type) {
+	case *ast.CompositeLit:
+		for _, elt := range v.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				elt = kv.Value
+			}
+			if isHybridCurve(elt) {
+				return true
+			}
 		}
-		return !found
-	})
-	return found
+	case *ast.CallExpr:
+		fn, ok := v.Fun.(*ast.Ident)
+		if !ok || fn.Name != "append" || len(v.Args) == 0 {
+			return false
+		}
+		if listHasHybridCurve(v.Args[0]) {
+			return true
+		}
+		added := v.Args[1:]
+		if v.Ellipsis.IsValid() && len(added) > 0 {
+			if listHasHybridCurve(added[len(added)-1]) {
+				return true
+			}
+			added = added[:len(added)-1]
+		}
+		for _, a := range added {
+			if isHybridCurve(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isHybridCurve reports whether an expression is a hybrid curve constant,
+// such as tls.X25519MLKEM768.
+func isHybridCurve(expr ast.Expr) bool {
+	switch v := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return hybridCurves[v.Name]
+	case *ast.SelectorExpr:
+		return hybridCurves[v.Sel.Name]
+	}
+	return false
 }
 
 // maxVersionProblem returns the fix for a MaxVersion value, or "" when the
-// value does not cap TLS at 1.2 or older.
+// value keeps TLS 1.3 available. Only zero, a number above TLS 1.2 and the
+// tls.VersionTLS13 constant pass. Like CurvePreferences, a value the check
+// cannot read, such as a variable, a named constant or a call, fails.
 func maxVersionProblem(value ast.Expr) string {
 	value = ast.Unparen(value)
 	if call, ok := value.(*ast.CallExpr); ok && len(call.Args) == 1 {
@@ -240,26 +368,32 @@ func maxVersionProblem(value ast.Expr) string {
 			value = ast.Unparen(call.Args[0])
 		}
 	}
+	var name string
 	switch v := value.(type) {
 	case *ast.Ident:
-		if oldTLSVersions[v.Name] {
-			return fixMaxVersion
-		}
+		name = v.Name
 	case *ast.SelectorExpr:
-		if oldTLSVersions[v.Sel.Name] {
-			return fixMaxVersion
-		}
+		name = v.Sel.Name
 	case *ast.BasicLit:
 		if v.Kind != token.INT {
-			return ""
+			return fixMaxOpaque
 		}
 		n, err := strconv.ParseUint(v.Value, 0, 64)
-		// Zero means "no cap", so only a non-zero TLS 1.2-or-older number fails.
-		if err == nil && n != 0 && n <= versionTLS12 {
+		switch {
+		case err != nil:
+			return fixMaxOpaque
+		case n != 0 && n <= versionTLS12: // Zero means "no cap".
 			return fixMaxVersion
 		}
+		return ""
 	}
-	return ""
+	switch {
+	case name == tls13Const:
+		return ""
+	case oldTLSVersions[name]:
+		return fixMaxVersion
+	}
+	return fixMaxOpaque
 }
 
 // repoFiles lists the repository-relative, slash-separated paths of the
@@ -323,7 +457,7 @@ func moduleRoot(dir string) (string, error) {
 func checkFiles(root string, files []string) ([]finding, error) {
 	out := make([]finding, 0, len(files))
 	for _, f := range files {
-		if skipPath(f) || !isGoDebugFile(f) {
+		if skipPath(f) || kindOf(f) == kindNone {
 			continue
 		}
 		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
