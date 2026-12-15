@@ -1,8 +1,6 @@
 package tlsguard
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -32,6 +30,7 @@ func (f finding) String() string {
 const (
 	fixGoDirective  = "the go directive is below 1.24, which does not offer the hybrid post-quantum key exchange by default; raise it to 1.24 or later"
 	fixTLSMLKEM     = "tlsmlkem=0 switches off the hybrid post-quantum key exchange; remove the setting"
+	fixDefaultOld   = "a godebug default below go1.24 switches off the hybrid post-quantum key exchange; raise it to go1.24 or later, or remove it"
 	fixCurvesNone   = "CurvePreferences names no hybrid post-quantum curve; add tls.X25519MLKEM768 (or tls.SecP256r1MLKEM768 or tls.SecP384r1MLKEM1024), or leave CurvePreferences unset to keep Go's defaults"
 	fixCurvesOpaque = "CurvePreferences is set from a value this check cannot read; write the list inline (for example []tls.CurveID{tls.X25519MLKEM768, tls.X25519}) so it can confirm a hybrid post-quantum curve is in it"
 	fixMaxVersion   = "MaxVersion caps TLS at 1.2 or older, where the hybrid post-quantum key exchange is not available; remove MaxVersion or set it to tls.VersionTLS13"
@@ -64,7 +63,14 @@ const (
 var (
 	goDirectiveRE = regexp.MustCompile(`^go\s+(\d+)\.(\d+)`)
 	tlsmlkemOffRE = regexp.MustCompile(`\btlsmlkem\s*=\s*0\b`)
+	// defaultRE matches a godebug default=go1.N setting, which takes the
+	// GODEBUG values of that release, tlsmlkem=0 included before go1.24.
+	defaultRE = regexp.MustCompile(`\bdefault\s*=\s*go(\d+)\.(\d+)`)
 )
+
+// minGoMinor is the first Go 1.x release that offers the hybrid key exchange
+// by default.
+const minGoMinor = 24
 
 // skipPath reports whether a repository-relative, slash-separated path is
 // left out of the check: test files and test fixture directories.
@@ -91,7 +97,7 @@ const (
 	kindGoMod
 	kindGo
 	kindDockerfile
-	kindHashComments // YAML and shell.
+	kindHashComments // YAML, shell, Makefile and .env.
 	kindJSON         // server.json and other MCP client configs.
 )
 
@@ -101,16 +107,18 @@ func kindOf(p string) fileKind {
 	base := path.Base(p)
 	lower := strings.ToLower(base)
 	switch {
-	case base == "go.mod":
+	case base == "go.mod", base == "go.work":
 		return kindGoMod
 	case strings.HasSuffix(lower, ".go"):
 		return kindGo
 	case lower == "dockerfile", lower == "containerfile",
 		strings.HasPrefix(lower, "dockerfile."), strings.HasSuffix(lower, ".dockerfile"):
 		return kindDockerfile
+	case lower == "makefile", lower == "gnumakefile", lower == ".env", strings.HasPrefix(lower, ".env."):
+		return kindHashComments
 	}
 	switch path.Ext(lower) {
-	case ".yml", ".yaml", ".sh", ".bash":
+	case ".yml", ".yaml", ".sh", ".bash", ".mk":
 		return kindHashComments
 	case ".json":
 		return kindJSON
@@ -126,51 +134,79 @@ func checkFile(p string, src []byte) ([]finding, error) {
 	}
 	switch kindOf(p) {
 	case kindGoMod:
-		return append(checkGoMod(p, src), checkTLSMLKEM(p, src, stripSlashComment)...), nil
+		return append(checkGoMod(p, src), checkGodebug(p, src, stripSlashComment, true)...), nil
 	case kindGo:
 		return checkGoSource(p, src)
 	case kindDockerfile:
-		return checkTLSMLKEM(p, src, stripFullLineHashComment), nil
+		return checkGodebug(p, src, stripFullLineHashComment, false), nil
 	case kindHashComments:
-		return checkTLSMLKEM(p, src, stripHashComment), nil
+		return checkGodebug(p, src, stripHashComment, false), nil
 	case kindJSON:
-		return checkTLSMLKEM(p, src, func(line string) string { return line }), nil
+		return checkGodebug(p, src, noStrip, false), nil
 	}
 	return nil, nil
 }
 
-// checkGoMod fails a go directive below 1.24.
+// checkGoMod fails a go directive below 1.24 in go.mod or go.work.
 func checkGoMod(p string, src []byte) []finding {
 	var out []finding
-	sc := bufio.NewScanner(bytes.NewReader(src))
-	for n := 1; sc.Scan(); n++ {
-		m := goDirectiveRE.FindStringSubmatch(strings.TrimSpace(sc.Text()))
+	for n, line := range lines(src) {
+		m := goDirectiveRE.FindStringSubmatch(strings.TrimSpace(line))
 		if m == nil {
 			continue
 		}
-		major, _ := strconv.Atoi(m[1])
-		minor, _ := strconv.Atoi(m[2])
-		if major < 1 || (major == 1 && minor < 24) {
-			out = append(out, finding{File: p, Line: n, Msg: fixGoDirective})
+		if belowGo124(m[1], m[2]) {
+			out = append(out, finding{File: p, Line: n + 1, Msg: fixGoDirective})
 		}
 	}
 	return out
 }
 
-// checkTLSMLKEM fails any tlsmlkem=0 setting outside a comment: a go.mod
-// godebug line, or an environment setting in a Dockerfile, YAML, shell or
-// JSON file. strip removes the comment, if any, from a line.
-func checkTLSMLKEM(p string, src []byte, strip func(string) string) []finding {
+// belowGo124 reports whether the Go version major.minor is older than 1.24.
+func belowGo124(majorText, minorText string) bool {
+	major, _ := strconv.Atoi(majorText)
+	minor, _ := strconv.Atoi(minorText)
+	return major < 1 || (major == 1 && minor < minGoMinor)
+}
+
+// godebugProblem returns the fix for a godebug setting that switches off the
+// hybrid key exchange: tlsmlkem=0 or a default below go1.24. It returns ""
+// when the text has neither.
+func godebugProblem(text string, withDefault bool) string {
+	if tlsmlkemOffRE.MatchString(text) {
+		return fixTLSMLKEM
+	}
+	if withDefault {
+		if m := defaultRE.FindStringSubmatch(text); m != nil && belowGo124(m[1], m[2]) {
+			return fixDefaultOld
+		}
+	}
+	return ""
+}
+
+// lines splits src into lines. The whole file is already in memory, so this
+// has no line length limit, unlike bufio.Scanner.
+func lines(src []byte) []string {
+	return strings.Split(string(src), "\n")
+}
+
+// checkGodebug fails any tlsmlkem=0 setting outside a comment: a go.mod or
+// go.work godebug line, or an environment setting in a Dockerfile, YAML,
+// shell, Makefile, .env or JSON file. strip removes the comment, if any, from
+// a line. withDefault also fails a default below go1.24, which only go.mod,
+// go.work and //go:debug accept.
+func checkGodebug(p string, src []byte, strip func(string) string, withDefault bool) []finding {
 	var out []finding
-	sc := bufio.NewScanner(bytes.NewReader(src))
-	sc.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
-	for n := 1; sc.Scan(); n++ {
-		if tlsmlkemOffRE.MatchString(strip(sc.Text())) {
-			out = append(out, finding{File: p, Line: n, Msg: fixTLSMLKEM})
+	for n, line := range lines(src) {
+		if msg := godebugProblem(strip(line), withDefault); msg != "" {
+			out = append(out, finding{File: p, Line: n + 1, Msg: msg})
 		}
 	}
 	return out
 }
+
+// noStrip returns a line unchanged, for JSON, which has no comments.
+func noStrip(line string) string { return line }
 
 // stripSlashComment removes a go.mod // comment from a line.
 func stripSlashComment(line string) string {
@@ -188,14 +224,19 @@ func stripFullLineHashComment(line string) string {
 	return line
 }
 
-// stripHashComment removes a YAML or shell # comment from a line: a # at the
-// start of the line or after whitespace, outside quotes. An unclosed quote
-// keeps the rest of the line, so an unusual line is checked rather than
-// skipped.
+// stripHashComment removes a YAML, shell, Makefile or .env # comment from a
+// line: a # at the start of the line or after whitespace, outside quotes. An
+// unclosed quote keeps the rest of the line, so an unusual line is checked
+// rather than skipped.
 func stripHashComment(line string) string {
 	var quote rune
+	escaped := false
 	for i, r := range line {
 		switch {
+		case escaped:
+			escaped = false
+		case quote == '"' && r == '\\':
+			escaped = true // \" does not close a double-quoted string.
 		case quote != 0:
 			if r == quote {
 				quote = 0
@@ -219,7 +260,9 @@ func stripHashComment(line string) string {
 // field names on any struct, not only crypto/tls.Config. Type-checking would
 // mean loading the whole module and its dependencies; a rare unrelated struct
 // with a MaxVersion or CurvePreferences field is the cheaper trade-off, and
-// one that trips the check can set the field inline to a passing value.
+// one that trips the check can set the field inline to a passing value. For
+// the same reason it cannot follow a value built at run time, such as a
+// GODEBUG string from fmt.Sprintf or a field set through a pointer.
 func checkGoSource(p string, src []byte) ([]finding, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, p, src, parser.SkipObjectResolution|parser.ParseComments)
@@ -232,8 +275,11 @@ func checkGoSource(p string, src []byte) ([]finding, error) {
 	}
 	for _, group := range file.Comments {
 		for _, c := range group.List {
-			if strings.HasPrefix(c.Text, "//go:debug") && tlsmlkemOffRE.MatchString(c.Text) {
-				report(c.Pos(), fixTLSMLKEM)
+			if !strings.HasPrefix(c.Text, "//go:debug") {
+				continue
+			}
+			if msg := godebugProblem(c.Text, true); msg != "" {
+				report(c.Pos(), msg)
 			}
 		}
 	}
@@ -264,7 +310,7 @@ func checkGoSource(p string, src []byte) ([]finding, error) {
 			}
 		case *ast.AssignStmt:
 			for i, lhs := range n.Lhs {
-				sel, ok := lhs.(*ast.SelectorExpr)
+				sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
 				if !ok {
 					continue
 				}
