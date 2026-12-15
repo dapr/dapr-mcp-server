@@ -48,6 +48,7 @@ func TestEncryptTool(t *testing.T) {
 		wantKey       string
 		wantAlgorithm string
 		wantErr       string
+		notWantErr    string
 		wantCipher    string
 	}{
 		{
@@ -88,7 +89,24 @@ func TestEncryptTool(t *testing.T) {
 			encryptErr:    errors.New("key not found"),
 			wantKey:       DefaultKeyName,
 			wantAlgorithm: DefaultKeyWrapAlgorithm,
+			wantErr:       `encrypt with component "vault": key not found (no keyName was given, so the default key 'symmetric-key-256' was used`,
+		},
+		{
+			name:          "encrypt error with caller key has no default key hint",
+			args:          EncryptArgs{ComponentName: "vault", PlainText: "secret", KeyName: "mykey", KeyWrapAlgorithm: "A256KW"},
+			encryptErr:    errors.New("key not found"),
+			wantKey:       "mykey",
+			wantAlgorithm: "A256KW",
 			wantErr:       `encrypt with component "vault": key not found`,
+			notWantErr:    DefaultKeyName,
+		},
+		{
+			name:          "caller key without algorithm keeps the RSA wrap",
+			args:          EncryptArgs{ComponentName: "vault", PlainText: "secret", KeyName: "rsa-private-key.pem"},
+			stream:        bytes.NewReader([]byte("c")),
+			wantKey:       "rsa-private-key.pem",
+			wantAlgorithm: "RSA",
+			wantCipher:    base64.StdEncoding.EncodeToString([]byte("c")),
 		},
 		{
 			name:          "read error",
@@ -124,12 +142,46 @@ func TestEncryptTool(t *testing.T) {
 			if tt.wantErr != "" {
 				require.True(t, res.IsError)
 				assert.Contains(t, textOf(t, res), tt.wantErr)
+				if tt.notWantErr != "" {
+					assert.NotContains(t, textOf(t, res), tt.notWantErr)
+				}
 				return
 			}
 			require.False(t, res.IsError)
 			assert.Equal(t, tt.wantCipher, structured.(map[string]string)["cipher_text"])
 			assert.Contains(t, textOf(t, res), tt.wantCipher, "text content must carry the cipher text")
 			assert.NotContains(t, logs.String(), tt.args.PlainText)
+		})
+	}
+}
+
+func TestResolveKey(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		keyName       string
+		algorithm     string
+		wantKey       string
+		wantAlgorithm string
+	}{
+		{name: "neither given", wantKey: DefaultKeyName, wantAlgorithm: DefaultKeyWrapAlgorithm},
+		{name: "blank values count as not given", keyName: " ", algorithm: "\t", wantKey: DefaultKeyName, wantAlgorithm: DefaultKeyWrapAlgorithm},
+		{name: "legacy key only", keyName: LegacyKeyName, wantKey: LegacyKeyName, wantAlgorithm: LegacyKeyWrapAlgorithm},
+		{name: "other key only", keyName: "mykey", wantKey: "mykey", wantAlgorithm: LegacyKeyWrapAlgorithm},
+		{name: "default key only", keyName: DefaultKeyName, wantKey: DefaultKeyName, wantAlgorithm: DefaultKeyWrapAlgorithm},
+		{name: "versioned default key only", keyName: DefaultKeyName + "/1", wantKey: DefaultKeyName + "/1", wantAlgorithm: DefaultKeyWrapAlgorithm},
+		{name: "key sharing the default key's prefix", keyName: DefaultKeyName + "-old", wantKey: DefaultKeyName + "-old", wantAlgorithm: LegacyKeyWrapAlgorithm},
+		{name: "RSA only", algorithm: "RSA", wantKey: LegacyKeyName, wantAlgorithm: "RSA"},
+		{name: "RSA-OAEP-256 only", algorithm: "RSA-OAEP-256", wantKey: LegacyKeyName, wantAlgorithm: "RSA-OAEP-256"},
+		{name: "A256KW only", algorithm: "A256KW", wantKey: DefaultKeyName, wantAlgorithm: "A256KW"},
+		{name: "both given", keyName: "mykey", algorithm: "RSA-OAEP-256", wantKey: "mykey", wantAlgorithm: "RSA-OAEP-256"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			key, algorithm := resolveKey(tt.keyName, tt.algorithm)
+			assert.Equal(t, tt.wantKey, key)
+			assert.Equal(t, tt.wantAlgorithm, algorithm)
 		})
 	}
 }
@@ -156,11 +208,11 @@ func TestEncryptDefaultsToSymmetricKeyWrap(t *testing.T) {
 	mockClient.AssertExpectations(t)
 }
 
-// TestDecryptRSAWrappedCipherText checks that cipher text wrapped with RSA
-// before the default became A256KW still decrypts: decrypt_data takes no key
-// wrap argument and hands Dapr the cipher text unchanged, so Dapr reads the
-// key and algorithm from the cipher text header.
-func TestDecryptRSAWrappedCipherText(t *testing.T) {
+// TestDecryptPassesCipherTextUnchanged checks that decrypt_data takes no key
+// wrap argument and hands Dapr the cipher text bytes unchanged, so Dapr can
+// read the key and algorithm from the cipher text header. The client is a
+// mock, so this does not show that Dapr decrypts RSA-wrapped data.
+func TestDecryptPassesCipherTextUnchanged(t *testing.T) {
 	t.Parallel()
 	_, hasAlgorithm := reflect.TypeFor[DecryptArgs]().FieldByName("KeyWrapAlgorithm")
 	assert.False(t, hasAlgorithm, "decrypt_data must read the key wrap algorithm from the cipher text header")
