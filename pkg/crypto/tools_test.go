@@ -89,7 +89,16 @@ func TestEncryptTool(t *testing.T) {
 			encryptErr:    errors.New("key not found"),
 			wantKey:       DefaultKeyName,
 			wantAlgorithm: DefaultKeyWrapAlgorithm,
-			wantErr:       `encrypt with component "vault": key not found (no keyName was given, so the default key 'symmetric-key-256' was used`,
+			wantErr:       `encrypt with component "vault": key not found (` + defaultKeyHint + ")",
+		},
+		{
+			name:          "encrypt error with a non-default algorithm has no default key hint",
+			args:          EncryptArgs{ComponentName: "vault", PlainText: "secret", KeyWrapAlgorithm: "A128KW"},
+			encryptErr:    errors.New("invalid key"),
+			wantKey:       DefaultKeyName,
+			wantAlgorithm: "A128KW",
+			wantErr:       `encrypt with component "vault": invalid key`,
+			notWantErr:    "no keyName was given",
 		},
 		{
 			name:          "encrypt error with caller key has no default key hint",
@@ -174,6 +183,7 @@ func TestResolveKey(t *testing.T) {
 		{name: "RSA only", algorithm: "RSA", wantKey: LegacyKeyName, wantAlgorithm: "RSA"},
 		{name: "RSA-OAEP-256 only", algorithm: "RSA-OAEP-256", wantKey: LegacyKeyName, wantAlgorithm: "RSA-OAEP-256"},
 		{name: "A256KW only", algorithm: "A256KW", wantKey: DefaultKeyName, wantAlgorithm: "A256KW"},
+		{name: "lowercase rsa is passed through, not treated as RSA", algorithm: "rsa", wantKey: DefaultKeyName, wantAlgorithm: "rsa"},
 		{name: "both given", keyName: "mykey", algorithm: "RSA-OAEP-256", wantKey: "mykey", wantAlgorithm: "RSA-OAEP-256"},
 	}
 	for _, tt := range tests {

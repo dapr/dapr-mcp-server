@@ -61,7 +61,7 @@ type CryptoClient interface {
 type EncryptArgs struct {
 	ComponentName    string `json:"componentName" jsonschema:"The name of the Dapr Cryptography component."`
 	PlainText        string `json:"plainText" jsonschema:"The plain text message to be encrypted."`
-	KeyName          string `json:"keyName,omitempty" jsonschema:"Optional name (or name/version) of the key to encrypt with. Default is 'symmetric-key-256', a 256-bit symmetric key, when keyWrapAlgorithm is also omitted."`
+	KeyName          string `json:"keyName,omitempty" jsonschema:"Optional name (or name/version) of the key to encrypt with. Default is 'symmetric-key-256', a 256-bit symmetric key, when keyWrapAlgorithm is omitted or is not an RSA algorithm; with an RSA keyWrapAlgorithm the default is 'rsa-private-key.pem', as before."`
 	KeyWrapAlgorithm string `json:"keyWrapAlgorithm,omitempty" jsonschema:"Optional key wrap algorithm. Default and recommended is 'A256KW'; when keyName names a key other than 'symmetric-key-256', the default is 'RSA', as before. 'RSA' and 'RSA-OAEP-256' are kept for compatibility only, because they are not post-quantum safe."`
 }
 
@@ -92,7 +92,7 @@ func resolveKey(keyName, algorithm string) (string, string) {
 		return keyName, DefaultKeyWrapAlgorithm
 	case algorithm == "":
 		return keyName, LegacyKeyWrapAlgorithm
-	case keyName == "" && strings.HasPrefix(strings.ToUpper(algorithm), rsaAlgorithmPrefix):
+	case keyName == "" && strings.HasPrefix(algorithm, rsaAlgorithmPrefix):
 		return LegacyKeyName, algorithm
 	case keyName == "":
 		return DefaultKeyName, algorithm
@@ -132,7 +132,7 @@ func (h *handler) encrypt(ctx context.Context, _ *mcp.CallToolRequest, args Encr
 	})
 	if err != nil {
 		err = fmt.Errorf("encrypt with component %q: %w", args.ComponentName, err)
-		if keyName == DefaultKeyName && strings.TrimSpace(args.KeyName) == "" {
+		if strings.TrimSpace(args.KeyName) == "" && keyName == DefaultKeyName && algorithm == DefaultKeyWrapAlgorithm {
 			// Errors for a missing key differ by component and reach us as
 			// plain text, so the hint is added to any failure with the default key.
 			err = fmt.Errorf("%w (%s)", err, defaultKeyHint)
@@ -211,7 +211,7 @@ func RegisterTools(server *mcp.Server, client CryptoClient, metrics *telemetry.T
 		Description: "Encrypts arbitrary plain text data using a Dapr cryptography component. **This is a SIDE-EFFECT action (mutates data form) that is NOT IDEMPOTENT.** Use ONLY when the user explicitly says 'encrypt this' or 'store this encrypted'.\n\n" +
 			"**GUIDANCE:**\n" +
 			"1. Use `get_components` to find the `componentName` of the cryptography component.\n" +
-			"2. With neither `keyName` nor `keyWrapAlgorithm`, the key '" + DefaultKeyName + "' is used with '" + DefaultKeyWrapAlgorithm + "'. A `keyName` with no `keyWrapAlgorithm` uses '" + LegacyKeyWrapAlgorithm + "' (or '" + DefaultKeyWrapAlgorithm + "' for '" + DefaultKeyName + "'), as before. An RSA `keyWrapAlgorithm` with no `keyName` uses the key '" + LegacyKeyName + "'.\n" +
+			"2. With neither `keyName` nor `keyWrapAlgorithm`, the key '" + DefaultKeyName + "' is used with '" + DefaultKeyWrapAlgorithm + "'. A `keyName` with no `keyWrapAlgorithm` uses '" + LegacyKeyWrapAlgorithm + "' (or '" + DefaultKeyWrapAlgorithm + "' for '" + DefaultKeyName + "'), as before. An RSA `keyWrapAlgorithm` with no `keyName` uses the key '" + LegacyKeyName + "', and any other `keyWrapAlgorithm` with no `keyName` uses '" + DefaultKeyName + "'.\n" +
 			"3. Use the recommended '" + DefaultKeyWrapAlgorithm + "' key wrap with a 256-bit symmetric key. 'RSA' and 'RSA-OAEP-256' are kept for compatibility only, because they are not post-quantum safe: pass them only when the user explicitly asks for them, together with an RSA `keyName`.\n\n" +
 			"**ARGUMENT RULES:**\n" +
 			"1. **REQUIRED INPUTS**: You MUST provide non-empty values for `componentName` and `plainText`.\n" +
