@@ -1,12 +1,12 @@
 module github.com/dapr/dapr-mcp-server
 
-go 1.26.6
+go 1.26.11
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
-	github.com/dapr/dapr v1.18.2
-	github.com/dapr/durabletask-go v0.12.2-0.20260720132056-79042da5fe61
-	github.com/dapr/go-sdk v1.15.0
+	github.com/dapr/dapr v1.19.3
+	github.com/dapr/durabletask-go v0.15.1
+	github.com/dapr/go-sdk v1.16.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
@@ -35,7 +35,7 @@ require (
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/dapr/kit v0.18.2 // indirect
+	github.com/dapr/kit v0.19.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
@@ -53,7 +53,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	golang.org/x/time v0.15.0 // indirect
+	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
