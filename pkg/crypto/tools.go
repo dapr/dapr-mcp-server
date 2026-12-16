@@ -28,11 +28,27 @@ const (
 	attrAlgorithm = "dapr.crypto.algorithm"
 	attrKeyName   = "dapr.crypto.key_name"
 
-	// DefaultKeyName is the key encrypt_data uses when the caller names none.
-	DefaultKeyName = "rsa-private-key.pem"
+	// DefaultKeyName is the key encrypt_data uses when the caller names none:
+	// a 256-bit symmetric key, as DefaultKeyWrapAlgorithm needs.
+	DefaultKeyName = "symmetric-key-256"
 	// DefaultKeyWrapAlgorithm is the key wrap algorithm encrypt_data uses
-	// when the caller names none.
-	DefaultKeyWrapAlgorithm = "RSA"
+	// when the caller names none. A256KW is a symmetric key wrap, so data
+	// wrapped with it is not open to harvest-now-decrypt-later attacks by a
+	// future quantum computer the way RSA-wrapped data is.
+	DefaultKeyWrapAlgorithm = "A256KW"
+
+	// LegacyKeyName and LegacyKeyWrapAlgorithm were the defaults before
+	// DefaultKeyName and DefaultKeyWrapAlgorithm. A caller that names only a
+	// key or only an algorithm gets the rest of its pair from them, so callers
+	// written against the RSA defaults keep working.
+	LegacyKeyName          = "rsa-private-key.pem"
+	LegacyKeyWrapAlgorithm = "RSA"
+
+	rsaAlgorithmPrefix = "RSA"
+
+	defaultKeyHint = "no keyName was given, so the default key '" + DefaultKeyName + "' was used with " + DefaultKeyWrapAlgorithm +
+		". If that key does not exist, create a 256-bit symmetric key named '" + DefaultKeyName +
+		"' in the component as the README describes, or pass keyName (and keyWrapAlgorithm) for an existing key"
 )
 
 // CryptoClient defines the interface for cryptography operations.
@@ -45,8 +61,8 @@ type CryptoClient interface {
 type EncryptArgs struct {
 	ComponentName    string `json:"componentName" jsonschema:"The name of the Dapr Cryptography component."`
 	PlainText        string `json:"plainText" jsonschema:"The plain text message to be encrypted."`
-	KeyName          string `json:"keyName,omitempty" jsonschema:"Optional name (or name/version) of the key to encrypt with. Default is 'rsa-private-key.pem'."`
-	KeyWrapAlgorithm string `json:"keyWrapAlgorithm,omitempty" jsonschema:"Optional key wrap algorithm (e.g., 'RSA', 'RSA-OAEP-256', 'A256KW'). Default is 'RSA'."`
+	KeyName          string `json:"keyName,omitempty" jsonschema:"Optional name (or name/version) of the key to encrypt with. Default is 'symmetric-key-256', a 256-bit symmetric key, when keyWrapAlgorithm is omitted or is not an RSA algorithm; with an RSA keyWrapAlgorithm the default is 'rsa-private-key.pem', as before."`
+	KeyWrapAlgorithm string `json:"keyWrapAlgorithm,omitempty" jsonschema:"Optional key wrap algorithm. Default and recommended is 'A256KW'; when keyName names a key other than 'symmetric-key-256', the default is 'RSA', as before. 'RSA' and 'RSA-OAEP-256' are kept for compatibility only, because they are not post-quantum safe."`
 }
 
 // DecryptArgs are the arguments of the decrypt_data tool.
@@ -61,16 +77,39 @@ type handler struct {
 	inst   toolkit.Instrumentation
 }
 
-func orDefault(value, fallback string) string {
-	if strings.TrimSpace(value) == "" {
-		return fallback
+// resolveKey returns the key and key wrap algorithm encrypt_data uses.
+// A caller that names neither gets DefaultKeyName with DefaultKeyWrapAlgorithm.
+// A key with no algorithm gets LegacyKeyWrapAlgorithm, unless the key is
+// DefaultKeyName (with or without a version). An RSA algorithm with no key gets LegacyKeyName, and any
+// other algorithm with no key gets DefaultKeyName.
+func resolveKey(keyName, algorithm string) (string, string) {
+	keyName = strings.TrimSpace(keyName)
+	algorithm = strings.TrimSpace(algorithm)
+	switch {
+	case keyName == "" && algorithm == "":
+		return DefaultKeyName, DefaultKeyWrapAlgorithm
+	case algorithm == "" && isDefaultKey(keyName):
+		return keyName, DefaultKeyWrapAlgorithm
+	case algorithm == "":
+		return keyName, LegacyKeyWrapAlgorithm
+	case keyName == "" && strings.HasPrefix(algorithm, rsaAlgorithmPrefix):
+		return LegacyKeyName, algorithm
+	case keyName == "":
+		return DefaultKeyName, algorithm
+	default:
+		return keyName, algorithm
 	}
-	return value
+}
+
+// isDefaultKey reports whether keyName names DefaultKeyName, with or without
+// a version.
+func isDefaultKey(keyName string) bool {
+	name, _, _ := strings.Cut(keyName, "/")
+	return name == DefaultKeyName
 }
 
 func (h *handler) encrypt(ctx context.Context, _ *mcp.CallToolRequest, args EncryptArgs) (*mcp.CallToolResult, any, error) {
-	keyName := orDefault(args.KeyName, DefaultKeyName)
-	algorithm := orDefault(args.KeyWrapAlgorithm, DefaultKeyWrapAlgorithm)
+	keyName, algorithm := resolveKey(args.KeyName, args.KeyWrapAlgorithm)
 
 	ctx, call := h.inst.Start(ctx, toolEncryptData, packageName,
 		attribute.String(toolkit.AttrComponentName, args.ComponentName),
@@ -92,7 +131,13 @@ func (h *handler) encrypt(ctx context.Context, _ *mcp.CallToolRequest, args Encr
 		KeyWrapAlgorithm: algorithm,
 	})
 	if err != nil {
-		return call.Fail(fmt.Errorf("encrypt with component %q: %w", args.ComponentName, err)), nil, nil
+		err = fmt.Errorf("encrypt with component %q: %w", args.ComponentName, err)
+		if strings.TrimSpace(args.KeyName) == "" && keyName == DefaultKeyName && algorithm == DefaultKeyWrapAlgorithm {
+			// Errors for a missing key differ by component and reach us as
+			// plain text, so the hint is added to any failure with the default key.
+			err = fmt.Errorf("%w (%s)", err, defaultKeyHint)
+		}
+		return call.Fail(err), nil, nil
 	}
 	cipher, err := io.ReadAll(cipherStream)
 	if err != nil {
@@ -166,7 +211,8 @@ func RegisterTools(server *mcp.Server, client CryptoClient, metrics *telemetry.T
 		Description: "Encrypts arbitrary plain text data using a Dapr cryptography component. **This is a SIDE-EFFECT action (mutates data form) that is NOT IDEMPOTENT.** Use ONLY when the user explicitly says 'encrypt this' or 'store this encrypted'.\n\n" +
 			"**GUIDANCE:**\n" +
 			"1. Use `get_components` to find the `componentName` of the cryptography component.\n" +
-			"2. `keyName` defaults to '" + DefaultKeyName + "' and `keyWrapAlgorithm` defaults to '" + DefaultKeyWrapAlgorithm + "'.\n\n" +
+			"2. With neither `keyName` nor `keyWrapAlgorithm`, the key '" + DefaultKeyName + "' is used with '" + DefaultKeyWrapAlgorithm + "'. A `keyName` with no `keyWrapAlgorithm` uses '" + LegacyKeyWrapAlgorithm + "' (or '" + DefaultKeyWrapAlgorithm + "' for '" + DefaultKeyName + "'), as before. An RSA `keyWrapAlgorithm` with no `keyName` uses the key '" + LegacyKeyName + "', and any other `keyWrapAlgorithm` with no `keyName` uses '" + DefaultKeyName + "'.\n" +
+			"3. Use the recommended '" + DefaultKeyWrapAlgorithm + "' key wrap with a 256-bit symmetric key. 'RSA' and 'RSA-OAEP-256' are kept for compatibility only, because they are not post-quantum safe: pass them only when the user explicitly asks for them, together with an RSA `keyName`.\n\n" +
 			"**ARGUMENT RULES:**\n" +
 			"1. **REQUIRED INPUTS**: You MUST provide non-empty values for `componentName` and `plainText`.\n" +
 			"2. **CLARIFICATION**: If any required input is missing, you MUST ask the user for clarification.\n\n" +
