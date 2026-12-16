@@ -54,13 +54,13 @@ func (m *MockWorkflowClient) ListInstanceIDs(ctx context.Context, opts ...wf.Lis
 }
 
 // SuspendWorkflow mocks the SuspendWorkflow method
-func (m *MockWorkflowClient) SuspendWorkflow(ctx context.Context, id, reason string) error {
+func (m *MockWorkflowClient) SuspendWorkflow(ctx context.Context, id, reason string, opts ...wf.SuspendOptions) error {
 	args := m.Called(ctx, id, reason)
 	return args.Error(0)
 }
 
 // ResumeWorkflow mocks the ResumeWorkflow method
-func (m *MockWorkflowClient) ResumeWorkflow(ctx context.Context, id, reason string) error {
+func (m *MockWorkflowClient) ResumeWorkflow(ctx context.Context, id, reason string, opts ...wf.ResumeOptions) error {
 	args := m.Called(ctx, id, reason)
 	return args.Error(0)
 }

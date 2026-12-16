@@ -12,7 +12,7 @@ Both sections are short on purpose. Deep content lives in the [docs](https://doc
 ## TL;DR
 
 - This repo is a **Go Model Context Protocol (MCP) server** that fronts the [Dapr runtime](https://dapr.io) and exposes Dapr's building blocks (state, pub/sub, secrets, workflows, etc.) as MCP tools.
-- Module: `github.com/dapr/dapr-mcp-server`. Go 1.26.6+. MCP SDK: `github.com/modelcontextprotocol/go-sdk`.
+- Module: `github.com/dapr/dapr-mcp-server`. Go 1.26.11+. MCP SDK: `github.com/modelcontextprotocol/go-sdk`.
 - Transports: **stdio** (default, for Claude Desktop / Cursor) and **streamable HTTP** (`--http <addr>`, for remote clients). HTTP options: `--stateless`, `--event-store <state store>`; `--spec-version <date>` caps the negotiated protocol (see the README).
 - Tools register **conditionally** based on which Dapr components the sidecar reports via `get_components`. Always call `get_components` before invoking any component-specific tool.
 

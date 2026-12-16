@@ -55,8 +55,8 @@ type WorkflowClient interface {
 	GetInstanceHistory(ctx context.Context, id string, opts ...wf.GetInstanceHistoryOptions) (*wf.GetInstanceHistoryResponse, error)
 	RerunWorkflowFromEvent(ctx context.Context, id string, eventID uint32, opts ...wf.RerunOptions) (string, error)
 	ListInstanceIDs(ctx context.Context, opts ...wf.ListInstanceIDsOptions) (*wf.ListInstanceIDsResponse, error)
-	SuspendWorkflow(ctx context.Context, id, reason string) error
-	ResumeWorkflow(ctx context.Context, id, reason string) error
+	SuspendWorkflow(ctx context.Context, id, reason string, opts ...wf.SuspendOptions) error
+	ResumeWorkflow(ctx context.Context, id, reason string, opts ...wf.ResumeOptions) error
 	TerminateWorkflow(ctx context.Context, id string, opts ...wf.TerminateOptions) error
 	RaiseEvent(ctx context.Context, id, eventName string, opts ...wf.RaiseEventOptions) error
 	PurgeWorkflowState(ctx context.Context, id string, opts ...wf.PurgeOptions) error
