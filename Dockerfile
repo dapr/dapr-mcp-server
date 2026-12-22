@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false \
     ./cmd/dapr-mcp-server
 
 # Runtime stage - using distroless for security hardening
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:26f9b99f2463f55f20db19feb4d96eb88b056e0f1be7016bb9296a464a89d772
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 # Proves ownership of the image to the MCP Registry; must match the name in server.json
 LABEL io.modelcontextprotocol.server.name="io.github.dapr/dapr-mcp-server"
