@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.26.6-alpine@sha256:3889b425f035be855a72fb4755265311293b6d414521f0a519d819df32222d83 AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 # Install ca-certificates for HTTPS and git for modules
 RUN apk add --no-cache ca-certificates git
